@@ -7,6 +7,9 @@ import threading
 import urllib.request
 import subprocess
 import io
+import random
+import string
+import schedule
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -23,8 +26,10 @@ os.environ["PATH"] = ":".join([
     "/bin"
 ])
 
-TOKEN = 'Your Bot Token'
-ADMIN_ID = Your ID Telegram
+TOKEN = 'Your token here'
+ADMIN_ID = your ID here
+
+BACKUP_DIR = "/root/lapor_sekolah"
 
 bot = telebot.TeleBot(TOKEN)
 
@@ -75,6 +80,15 @@ def get_dashboard_text():
     return text
 
 
+def server_selection_markup():
+    markup = InlineKeyboardMarkup()
+    markup.row(
+        InlineKeyboardButton("🛑 Server 1", callback_data="cb_select_server_1"),
+        InlineKeyboardButton("🟢 Server 2", callback_data="cb_select_server_2")
+    )
+    return markup
+
+
 def dashboard_markup():
     markup = InlineKeyboardMarkup()
     markup.row(
@@ -91,13 +105,14 @@ def dashboard_markup():
     )
     markup.row(InlineKeyboardButton("📊 Grafik Performa", callback_data="cb_visual"))
     markup.row(InlineKeyboardButton("⚡ Tindakan Administratif", callback_data="cb_actions"))
-    markup.row(InlineKeyboardButton("🔄 Segarkan Dashboard", callback_data="cb_refresh"))
+    markup.row(InlineKeyboardButton("☁️ Kelola Backup", callback_data="cb_backup_menu"))
+    markup.row(InlineKeyboardButton("🔙 Kembali ke Daftar Server", callback_data="cb_refresh"))
     return markup
 
 
 def back_markup():
     markup = InlineKeyboardMarkup()
-    markup.add(InlineKeyboardButton("🔙 Kembali ke Dashboard", callback_data="cb_refresh"))
+    markup.add(InlineKeyboardButton("🔙 Kembali ke Dashboard", callback_data="cb_select_server_2"))
     return markup
 
 
@@ -106,7 +121,16 @@ def action_markup():
     markup.row(InlineKeyboardButton("🔄 Restart Nginx", callback_data="act_nginx"))
     markup.row(InlineKeyboardButton("🐳 Daftar Docker", callback_data="act_docker"))
     markup.row(InlineKeyboardButton("🧹 Bersihkan RAM", callback_data="act_clearram"))
-    markup.add(InlineKeyboardButton("🔙 Kembali ke Dashboard", callback_data="cb_refresh"))
+    markup.add(InlineKeyboardButton("🔙 Kembali ke Dashboard", callback_data="cb_select_server_2"))
+    return markup
+
+
+def backup_markup():
+    markup = InlineKeyboardMarkup()
+    markup.row(InlineKeyboardButton("🔄 Backup Sekarang", callback_data="act_backup_now"))
+    markup.row(InlineKeyboardButton("📥 Ambil Backup Terakhir", callback_data="act_get_backup"))
+    markup.row(InlineKeyboardButton("⚙️ Pengaturan Backup", callback_data="act_backup_setting"))
+    markup.add(InlineKeyboardButton("🔙 Kembali ke Dashboard", callback_data="cb_select_server_2"))
     return markup
 
 
@@ -178,10 +202,19 @@ def start_dashboard(message):
         bot.reply_to(message, "⛔ Akses ditolak. Anda tidak memiliki otorisasi untuk mengakses sistem ini.")
         return
 
+    text = (
+        "🏢 <b>Pusat Kontrol AlfaOps</b>\n"
+        "--------------------------------------\n"
+        "Silakan pilih server yang ingin Anda kelola:\n\n"
+        "1. IP 68.183.230.90 | Status: 🛑 | Region: SGP-1\n"
+        "2. IP 168.144.45.81 | Status: 🟢 | Region: SGP-2\n"
+        "--------------------------------------"
+    )
     bot.send_message(
         message.chat.id,
-        get_dashboard_text(),
-        reply_markup=dashboard_markup()
+        text,
+        reply_markup=server_selection_markup(),
+        parse_mode="HTML"
     )
 
 
@@ -197,6 +230,30 @@ def handle_query(call):
 
     try:
         if action == "cb_refresh":
+            text = (
+                "🏢 <b>Pusat Kontrol AlfaOps</b>\n"
+                "--------------------------------------\n"
+                "Silakan pilih server yang ingin Anda kelola:\n\n"
+                "1. IP 68.183.230.90 | Status: 🛑 | Region: SGP-1\n"
+                "2. IP 168.144.45.81 | Status: 🟢 | Region: SGP-2\n"
+                "--------------------------------------"
+            )
+            bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=message_id,
+                text=text,
+                reply_markup=server_selection_markup(),
+                parse_mode="HTML"
+            )
+
+        elif action == "cb_select_server_1":
+            bot.answer_callback_query(
+                call.id,
+                "⚠️ Akses Ditolak: Server 1 sedang Offline (🛑).",
+                show_alert=True
+            )
+
+        elif action == "cb_select_server_2":
             bot.edit_message_text(
                 chat_id=chat_id,
                 message_id=message_id,
@@ -311,7 +368,29 @@ def handle_query(call):
             if result.returncode == 0:
                 bot.answer_callback_query(call.id, "✅ Nginx berhasil di-restart.")
             else:
-                bot.answer_callback_query(call.id, f"❌ Gagal restart Nginx: {result.stderr.strip()[:100]}")
+                bot.answer_callback_query(call.id, "❌ Restart Nginx gagal! Menjalankan diagnosis...")
+                diag_syntax = subprocess.run(
+                    ["sudo", "nginx", "-t"],
+                    capture_output=True, text=True, timeout=10
+                )
+                diag_runtime = subprocess.run(
+                    ["journalctl", "-u", "nginx", "-n", "10", "--no-pager"],
+                    capture_output=True, text=True, timeout=10
+                )
+                syntax_output = (diag_syntax.stdout + diag_syntax.stderr).strip() or "Tidak ada output dari nginx -t."
+                runtime_output = diag_runtime.stdout.strip() or "Tidak ada output dari journalctl."
+                diag_msg = (
+                    f"❌ *Nginx Gagal Di-restart!*\n"
+                    f"--------------------------------------\n"
+                    f"🔍 *[1] Syntax Check (`nginx -t`):*\n"
+                    f"```\n{syntax_output[:700]}\n```\n"
+                    f"--------------------------------------\n"
+                    f"📋 *[2] Runtime Log (`journalctl -u nginx -n 10`):*\n"
+                    f"```\n{runtime_output[:700]}\n```\n"
+                    f"--------------------------------------\n"
+                    f"💡 Periksa konflik port atau syntax config di atas."
+                )
+                bot.send_message(chat_id, diag_msg, parse_mode="Markdown")
 
         elif action == "act_docker":
             result = subprocess.run(
@@ -336,8 +415,170 @@ def handle_query(call):
             else:
                 bot.answer_callback_query(call.id, f"❌ Gagal membersihkan RAM: {result.stderr.strip()[:100]}")
 
+        elif action == "cb_backup_menu":
+            link_file = f"{BACKUP_DIR}/last_backup_link.txt"
+            if os.path.exists(link_file):
+                last_info = "✅ Backup terakhir tersedia. Tekan *Ambil Backup Terakhir* untuk melihat detailnya."
+            else:
+                last_info = "ℹ️ Belum ada riwayat backup yang tercatat."
+
+            text = (
+                "☁️ *Panel Kelola Backup*\n"
+                "--------------------------------------\n"
+                f"{last_info}\n"
+                "--------------------------------------\n"
+                "📅 Jadwal Otomatis : 12:00 WIB & 00:00 WIB\n"
+                "🔧 Engine          : Docker + Rclone\n"
+                "☁️ Destinasi       : GDrive (AutoBackup\\_SGP1)"
+            )
+            bot.edit_message_text(text, chat_id=chat_id, message_id=message_id,
+                                  reply_markup=backup_markup(), parse_mode="Markdown")
+
+        elif action == "act_backup_now":
+            bot.answer_callback_query(call.id, "⏳ Memulai proses backup manual...")
+            t = threading.Thread(
+                target=execute_backup,
+                kwargs={"trigger_type": "Manual", "chat_id": chat_id},
+                daemon=True
+            )
+            t.start()
+
+        elif action == "act_get_backup":
+            link_file = f"{BACKUP_DIR}/last_backup_link.txt"
+            if os.path.exists(link_file):
+                with open(link_file, "r") as f:
+                    content = f.read().strip()
+                bot.send_message(
+                    chat_id,
+                    f"📥 *Informasi Backup Terakhir*\n"
+                    f"--------------------------------------\n"
+                    f"{content}",
+                    parse_mode="Markdown"
+                )
+            else:
+                bot.send_message(chat_id, "ℹ️ Belum ada backup yang tercatat.")
+
+        elif action == "act_backup_setting":
+            text = (
+                "⚙️ *Pengaturan Backup Sistem*\n"
+                "--------------------------------------\n"
+                "🟢 Status      : Aktif\n"
+                "📅 Jadwal      : 12:00 WIB & 00:00 WIB\n"
+                "🔧 Engine      : Docker + Rclone\n"
+                "☁️ Destinasi   : GDrive (AutoBackup\\_SGP1)\n"
+                "📁 Source DB   : lapor\\_sekolah (MySQL)\n"
+                "📂 Source File : /root/lapor\\_sekolah/uploads/\n"
+                "--------------------------------------\n"
+                "💡 Untuk mengubah konfigurasi, edit variabel\n"
+                "   di dalam fungsi `execute\\_backup()` pada kode bot."
+            )
+            bot.send_message(chat_id, text, parse_mode="Markdown")
+
     except Exception as e:
         bot.answer_callback_query(call.id, f"⚠️ Terjadi kesalahan: {str(e)[:100]}")
+
+
+def execute_backup(trigger_type="Manual", chat_id=None):
+    if chat_id is None:
+        chat_id = ADMIN_ID
+
+    wib = datetime.timezone(datetime.timedelta(hours=7))
+    now_wib = datetime.datetime.now(tz=wib)
+    random_str = ''.join(random.choices(string.ascii_uppercase + string.digits, k=5))
+    nama_file = f"BackupSGP1_{now_wib.strftime('%Y-%m-%d_%H-%M')}_{random_str}.tar.gz"
+    full_path = f"{BACKUP_DIR}/{nama_file}"
+
+    try:
+        bot.send_message(
+            chat_id,
+            f"⏳ *Backup {trigger_type} Dimulai...*\n\n"
+            f"🗂️ Nama File : `{nama_file}`\n"
+            f"🕐 Waktu     : `{now_wib.strftime('%Y-%m-%d %H:%M:%S')} WIB`\n\n"
+            f"ℹ️ Proses ini membutuhkan beberapa menit. Mohon tunggu.",
+            parse_mode="Markdown"
+        )
+        dump_cmd = (
+            f"cd {BACKUP_DIR} && "
+            f"docker compose exec -T db mysqldump -ulapor_admin -plapor_password_123 lapor_sekolah > backup.sql"
+        )
+        result = subprocess.run(dump_cmd, shell=True, capture_output=True, text=True, timeout=120)
+        if result.returncode != 0:
+            raise Exception(f"Dump DB gagal:\n{result.stderr.strip()[:300]}")
+
+        tar_cmd = f"cd {BACKUP_DIR} && tar -czf {nama_file} backup.sql uploads/"
+        result = subprocess.run(tar_cmd, shell=True, capture_output=True, text=True, timeout=300)
+        if result.returncode != 0:
+            raise Exception(f"Archiving gagal:\n{result.stderr.strip()[:300]}")
+
+        rclone_copy_cmd = f"rclone copy {full_path} drive:AutoBackup_SGP1/"
+        result = subprocess.run(rclone_copy_cmd, shell=True, capture_output=True, text=True, timeout=600)
+        if result.returncode != 0:
+            raise Exception(f"Rclone upload gagal:\n{result.stderr.strip()[:300]}")
+
+        rclone_link_cmd = f"rclone link drive:AutoBackup_SGP1/{nama_file}"
+        result = subprocess.run(rclone_link_cmd, shell=True, capture_output=True, text=True, timeout=30)
+        if result.returncode != 0:
+            raise Exception(f"Gagal mendapatkan Google Drive link:\n{result.stderr.strip()[:300]}")
+
+        gdrive_link = result.stdout.strip()
+
+        with open(f"{BACKUP_DIR}/last_backup_link.txt", "w") as f:
+            f.write(
+                f"📁 File    : {nama_file}\n"
+                f"🔗 Link    : {gdrive_link}\n"
+                f"🕐 Waktu   : {now_wib.strftime('%Y-%m-%d %H:%M:%S')} WIB\n"
+                f"🔄 Trigger : {trigger_type}"
+            )
+        file_size_bytes = os.path.getsize(full_path)
+        size_str = format_bytes(file_size_bytes)
+        limit_50mb = 50 * 1024 * 1024
+
+        if file_size_bytes <= limit_50mb:
+            bot.send_message(
+                chat_id,
+                f"✅ <b>Backup {trigger_type} Selesai!</b>\n\n"
+                f"📦 Ukuran  : <code>{size_str}</code>\n"
+                f"☁️ Status  : Tersimpan di Google Drive\n\n"
+                f"Berikut file dan tautannya:",
+                parse_mode="HTML"
+            )
+            with open(full_path, "rb") as f:
+                bot.send_document(chat_id, f, caption=f"📦 {nama_file}")
+            bot.send_message(chat_id, f"🔗 <b>Link Google Drive:</b>\n{gdrive_link}", parse_mode="HTML")
+        else:
+            bot.send_message(
+                chat_id,
+                f"✅ <b>Backup {trigger_type} Selesai!</b>\n\n"
+                f"⚠️ Ukuran <code>{size_str}</code> melebihi batas Telegram (50 MB).\n"
+                f"File tidak dikirim ke chat, namun <b>aman tersimpan di Google Drive</b>.\n",
+                parse_mode="HTML"
+            )
+            bot.send_message(chat_id, f"🔗 <b>Link Google Drive:</b>\n{gdrive_link}", parse_mode="HTML")
+
+    except Exception as e:
+        bot.send_message(
+            chat_id,
+            f"🔥 *Backup {trigger_type} GAGAL!*\n\n"
+            f"```\n{str(e)}\n```\n\n"
+            f"🔧 Periksa koneksi Docker, Rclone, dan storage VPS.",
+            parse_mode="Markdown"
+        )
+    finally:
+        try:
+            subprocess.run(
+                f"rm -f {BACKUP_DIR}/backup.sql {full_path}",
+                shell=True, timeout=30
+            )
+        except Exception:
+            pass
+
+
+def backup_scheduler():
+    schedule.every().day.at("12:00").do(execute_backup, trigger_type="Otomatis")
+    schedule.every().day.at("00:00").do(execute_backup, trigger_type="Otomatis")
+    while True:
+        schedule.run_pending()
+        time.sleep(30)
 
 
 def monitor_ssh_auth():
@@ -484,6 +725,9 @@ def execute_terminal_command(message):
 
 alert_thread = threading.Thread(target=proactive_alert_system, daemon=True)
 alert_thread.start()
+
+backup_scheduler_thread = threading.Thread(target=backup_scheduler, daemon=True)
+backup_scheduler_thread.start()
 
 print("🚀 Sistem AlfaOps [Production — Linux] beroperasi di latar belakang...")
 bot.infinity_polling()
